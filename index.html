@@ -1,0 +1,1499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Smash the Roach 🪳</title>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka+One&family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #0a0a0a;
+    display: flex; justify-content: center; align-items: center;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #wrapper {
+    position: absolute;
+    width: 390px; height: 844px;
+    transform-origin: top left;
+  }
+  canvas { display: block; cursor: crosshair; }
+</style>
+</head>
+<body>
+<div id="wrapper">
+  <canvas id="gc" width="390" height="844"></canvas>
+</div>
+<script>
+// ── SETUP ──────────────────────────────────────────────────────────────────
+const canvas = document.getElementById('gc');
+const ctx = canvas.getContext('2d');
+const W = 390, H = 844;
+
+function scaleGame() {
+  const wrapper = document.getElementById('wrapper');
+  const s = Math.min(window.innerWidth / 390, window.innerHeight / 844);
+  wrapper.style.transform = `scale(${s})`;
+  wrapper.style.left = (window.innerWidth / 2 - 195 * s) + 'px';
+  wrapper.style.top = (window.innerHeight / 2 - 422 * s) + 'px';
+}
+scaleGame();
+window.addEventListener('resize', scaleGame);
+window.addEventListener('orientationchange', scaleGame);
+
+// ── AUDIO ──────────────────────────────────────────────────────────────────
+let AC = null;
+const getAC = () => { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); return AC; };
+
+function sfxHit(power = 1) {
+  if (!soundEnabled) return;
+  try {
+    const ac = getAC(), o = ac.createOscillator(), g = ac.createGain();
+    o.connect(g); g.connect(ac.destination);
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(180 + power * 140, ac.currentTime);
+    o.frequency.exponentialRampToValueAtTime(70, ac.currentTime + 0.13);
+    g.gain.setValueAtTime(0.35, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.16);
+    o.start(); o.stop(ac.currentTime + 0.16);
+  } catch(e) {}
+}
+
+function sfxMiss() {
+  if (!soundEnabled) return;
+  try {
+    const ac = getAC(), o = ac.createOscillator(), g = ac.createGain();
+    o.connect(g); g.connect(ac.destination);
+    o.type = 'sine';
+    o.frequency.setValueAtTime(350, ac.currentTime);
+    o.frequency.exponentialRampToValueAtTime(80, ac.currentTime + 0.5);
+    g.gain.setValueAtTime(0.2, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.5);
+    o.start(); o.stop(ac.currentTime + 0.5);
+  } catch(e) {}
+}
+
+function sfxChaos() {
+  if (!soundEnabled) return;
+  try {
+    const ac = getAC();
+    [300, 500, 800, 400].forEach((f, i) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.connect(g); g.connect(ac.destination);
+      o.type = 'square';
+      const t = ac.currentTime + i * 0.08;
+      o.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.15, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+      o.start(t); o.stop(t + 0.1);
+    });
+  } catch(e) {}
+}
+
+function sfxScore(win) {
+  if (!soundEnabled) return;
+  try {
+    const ac = getAC();
+    const notes = win ? [523, 659, 784, 1047] : [400, 350, 280, 220];
+    notes.forEach((f, i) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.connect(g); g.connect(ac.destination);
+      const t = ac.currentTime + i * 0.13;
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.2, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      o.start(t); o.stop(t + 0.22);
+    });
+  } catch(e) {}
+}
+
+// ── CONSTANTS ──────────────────────────────────────────────────────────────
+const HUD_H    = 88;
+const CTRL_H   = 108;
+const CY       = HUD_H;               // court top y
+const CH       = H - HUD_H - CTRL_H; // court height ≈ 648
+const NET_Y    = CY + CH / 2;        // ≈ 412
+const PL_BOT   = CY + CH;            // player court bottom (absolute)
+const GRAV_Z   = 0.15;  // Z-axis gravity (toward viewer/floor)
+const MAX_SC   = 11;
+const Z_MIN    = -50;   // back of court
+const Z_MAX    = 50;    // front of court (near player)
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+// ── STATE ──────────────────────────────────────────────────────────────────
+let GS = 'menu'; // menu | serving | playing | point | ending | gameover
+let score = { p: 0, a: 0 };
+let chaos = 0;         // 0–1 chaos meter
+let serveBy = 'p';
+let ptWinner = null;
+let stTimer = 0;
+let activeChaos = null; // { type, t }
+let chaosFlashT = 0;
+let particles = [];
+let screenCrawlers = [];
+
+let CPU_DIFFICULTY = 'normal'; // easy | normal | hard
+
+const CPU_LEVELS = {
+  easy: {
+    speed: 2.0,
+    reactionDelay: 0.45,
+    mistakeChance: 0.35,
+    hitRange: 45,
+    aimError: 100
+  },
+  normal: {
+    speed: 3.0,
+    reactionDelay: 0.28,
+    mistakeChance: 0.18,
+    hitRange: 55,
+    aimError: 65
+  },
+  hard: {
+    speed: 4.2,
+    reactionDelay: 0.15,
+    mistakeChance: 0.08,
+    hitRange: 65,
+    aimError: 35
+  }
+};
+
+let cpuThinkTimer = 0;
+let cpuTargetX = W / 2;
+
+let GAME_MODE = '1v1'; // '1v1' | '2player'
+let p1PointerId = null;
+let p2PointerId = null;
+let keyState = {};
+
+let menuState = 'main'; // 'main' | 'mode' | 'difficulty' | 'instructions'
+
+let soundEnabled = localStorage.getItem('soundEnabled') !== 'false';
+
+function toggleSound() {
+  soundEnabled = !soundEnabled;
+  localStorage.setItem('soundEnabled', soundEnabled ? 'true' : 'false');
+}
+
+// Cockroach
+let R = {};
+let Rfake = null; // split event ghost
+
+// Rackets
+let PR = { x: W/2, y: PL_BOT - 72, sw: false, swT: 0 };
+let AR = { x: W/2, y: CY + 72,     sw: false, swT: 0 };
+
+function initRoach(server) {
+  const fromPlayer = server === 'p';
+  R = {
+    x: W/2 + (Math.random() - 0.5) * 60,
+    y: fromPlayer ? PL_BOT - 100 : CY + 100,
+    z: fromPlayer ? 30 : -30,  // player serves from front, AI from back
+    vx: (Math.random() - 0.5) * 2.5,
+    vy: fromPlayer ? -13 : 13,
+    vz: 0,
+    ang: 0,
+    legT: 0,
+    expr: 'normal', exprT: 0,
+    flying: false,
+    lastHit: server,
+    peaked: false,
+  };
+  Rfake = null;
+}
+
+function resetGame() {
+  score = { p: 0, a: 0 };
+  chaos = 0;
+  particles = [];
+  screenCrawlers = [];
+  activeChaos = null;
+  serveBy = 'p';
+  GS = 'serving';
+  stTimer = 1.4;
+  initRoach('p');
+  cpuThinkTimer = 0;
+  cpuTargetX = W / 2;
+}
+
+// ── PARTICLES ──────────────────────────────────────────────────────────────
+function spawnPop(x, y, col, n = 8) {
+  for (let i = 0; i < n; i++) {
+    const a = (Math.PI * 2 / n) * i + Math.random() * 0.4;
+    const sp = 2 + Math.random() * 4;
+    particles.push({ x, y, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp - 2, life: 1,
+      dec: 0.018 + Math.random() * 0.018, sz: 3 + Math.random() * 6, col, txt: null });
+  }
+}
+
+function spawnText(x, y, txt, col = '#FF6B35') {
+  particles.push({ x, y: y - 15, vx: (Math.random()-0.5)*1.5, vy: -2.5 - Math.random()*1.5,
+    life: 1, dec: 0.012, sz: 22, col, txt, isTxt: true });
+}
+
+function tickParticles(dt) {
+  const f = dt * 60;
+  particles = particles.filter(p => p.life > 0);
+  for (const p of particles) {
+    p.x += p.vx * f; p.y += p.vy * f;
+    p.vy += 0.06 * f;
+    p.life -= p.dec * f;
+  }
+}
+
+// ── SCREEN CRAWLERS ────────────────────────────────────────────────────────
+function spawnCrawlers() {
+  for (let i = 0; i < 4; i++) {
+    const side = Math.random() < 0.5 ? 'left' : 'right';
+    screenCrawlers.push({
+      x: side === 'left' ? 0 : W,
+      y: CY + Math.random() * CH,
+      vx: side === 'left' ? 3 + Math.random() * 3 : -(3 + Math.random() * 3),
+      legT: Math.random() * 10,
+      life: 3 + Math.random() * 2,
+    });
+  }
+}
+
+function tickCrawlers(dt) {
+  const f = dt * 60;
+  screenCrawlers = screenCrawlers.filter(c => c.life > 0 && c.x > -30 && c.x < W + 30);
+  for (const c of screenCrawlers) {
+    c.x += c.vx * f;
+    c.legT += dt * 20;
+    c.life -= dt;
+  }
+}
+
+// ── CHAOS EVENTS ───────────────────────────────────────────────────────────
+const CHAOS_LIST = ['split', 'flying', 'sticky', 'drop', 'crawl'];
+const CHAOS_LABELS = { split:'🪳 SPLIT ROACH!', flying:'✈️ FLYING MODE!', sticky:'🕷️ STICKY HIT!', drop:'⬇️ SUDDEN DROP!', crawl:'🏃 SCREEN CRAWL!' };
+
+function triggerChaosEvent() {
+  const type = CHAOS_LIST[Math.floor(Math.random() * CHAOS_LIST.length)];
+  activeChaos = { type, t: 4.5 };
+  chaosFlashT = 0.6;
+  chaos = 0;
+  sfxChaos();
+  spawnText(W/2, NET_Y, CHAOS_LABELS[type], '#FF6B35');
+
+  if (type === 'split') {
+    Rfake = { ...R, x: R.x + 40, vx: -R.vx, vz: -R.vz, legT: 0 };
+  } else if (type === 'flying') {
+    R.flying = true; R.expr = 'flying'; R.exprT = 99;
+  } else if (type === 'drop') {
+    R.vx = 0; R.vy = 16;
+  } else if (type === 'crawl') {
+    spawnCrawlers();
+  }
+}
+
+function tickChaos(dt) {
+  if (!activeChaos) return;
+  activeChaos.t -= dt;
+  if (chaosFlashT > 0) chaosFlashT -= dt * 2;
+  if (activeChaos.t <= 0) {
+    if (activeChaos.type === 'flying') { R.flying = false; R.expr = 'normal'; R.exprT = 0; }
+    if (activeChaos.type === 'split') Rfake = null;
+    activeChaos = null;
+  }
+}
+
+// ── AI ─────────────────────────────────────────────────────────────────────
+function tickAI(dt) {
+  if (GAME_MODE === '2player') return;
+  if (GS !== 'playing') return;
+  if (R.y > NET_Y) return; // roach not in AI's half
+
+  const level = CPU_LEVELS[CPU_DIFFICULTY];
+
+  // Reaction delay: CPU doesn't track instantly
+  cpuThinkTimer -= dt;
+  if (cpuThinkTimer <= 0) {
+    cpuTargetX = R.x + (Math.random() - 0.5) * level.aimError;
+    cpuTargetX = clamp(cpuTargetX, 40, W - 40);
+    cpuThinkTimer = level.reactionDelay;
+  }
+
+  // Move toward target (not direct roach position)
+  AR.x += (cpuTargetX - AR.x) * Math.min(1, level.speed * dt * 1.8);
+  AR.x = clamp(AR.x, 40, W - 40);
+
+  // Also allow vertical movement (can defend net or back court)
+  const targetY = R.y + (Math.random() - 0.5) * 40;
+  AR.y = clamp(targetY, CY + 55, NET_Y - 50);
+
+  const dist = Math.hypot(R.x - AR.x, R.y - AR.y);
+
+  // Swing decision
+  if (dist < level.hitRange && !AR.sw && R.vy < 0) {
+    // Mistake chance
+    const scoreGap = score.a - score.p;
+    let mistakeBoost = 0;
+    if (scoreGap >= 4) mistakeBoost = 0.15;
+    if (scoreGap >= 7) mistakeBoost = 0.25;
+
+    if (Math.random() < (level.mistakeChance + mistakeBoost)) {
+      AR.sw = true; AR.swT = 0;
+      spawnText(AR.x, AR.y, '💀 CPU PANIC!', '#FF4444');
+      return;
+    }
+
+    AR.sw = true; AR.swT = 0;
+
+    // CPU hit type: sometimes weak, sometimes normal, rarely smash
+    let power;
+    const r = Math.random();
+    if (r < 0.35) power = 0.45;      // Weak return
+    else if (r < 0.8) power = 0.75;  // Normal return
+    else power = 1.0;                 // Smash
+
+    const aimX = W / 2 + (Math.random() - 0.5) * 130;
+    R.vx = ((aimX - R.x) / 120) * 9 * power;
+    R.vy = 11 + power * 4;
+    R.vz = 10 + power * 6;  // send toward front
+    R.lastHit = 'a';
+    R.expr = 'panic'; R.exprT = 0.7;
+
+    chaos = Math.min(1, chaos + 0.22);
+    if (chaos >= 1 && !activeChaos) triggerChaosEvent();
+    sfxHit(power);
+    spawnPop(R.x, R.y, '#FF9500', 6);
+    spawnText(R.x, R.y, ['THWACK!','POW!','SMASH!'][Math.floor(Math.random()*3)], '#FFA500');
+  }
+}
+
+// ── ROACH PHYSICS ──────────────────────────────────────────────────────────
+function tickRoach(dt) {
+  if (GS === 'serving') {
+    stTimer -= dt;
+    if (stTimer <= 0) GS = 'playing';
+    return;
+  }
+  if (GS !== 'playing') return;
+
+  const f = dt * 60;
+
+  // Z-axis gravity (toward floor/viewer)
+  if (!R.flying) R.vz += GRAV_Z * f;
+
+  // Random behavior mid-flight
+  if (Math.random() < 0.004 * f) {
+    R.vx += (Math.random() - 0.5) * 5;
+    R.vx = Math.max(-10, Math.min(10, R.vx));
+    R.expr = 'panic'; R.exprT = 0.6;
+  }
+
+  // Flutter (horizontal drift)
+  if (Math.abs(R.vy) < 2) {
+    R.vx += (Math.random() - 0.5) * 0.8 * f;
+  }
+
+  R.x += R.vx * f;
+  R.y += R.vy * f;
+  R.z += R.vz * f;
+  R.ang = Math.atan2(R.vy, R.vx) * 0.35;
+  R.legT += dt * (Math.abs(R.vx) + Math.abs(R.vy)) * 1.2;
+
+  if (R.exprT > 0) { R.exprT -= dt; if (R.exprT <= 0) R.expr = 'normal'; }
+
+  // Wall bounce
+  if (R.x < 22) { R.x = 22; R.vx = Math.abs(R.vx) * 0.75; }
+  if (R.x > W - 22) { R.x = W - 22; R.vx = -Math.abs(R.vx) * 0.75; }
+
+  // Z bounds
+  if (R.z < Z_MIN) { R.z = Z_MIN; R.vz = Math.abs(R.vz) * 0.8; }
+  if (R.z > Z_MAX) { R.z = Z_MAX; R.vz = -Math.abs(R.vz) * 0.8; }
+
+  // Fake roach (split)
+  if (Rfake) {
+    Rfake.x += Rfake.vx * f; Rfake.y += Rfake.vy * f; Rfake.z += Rfake.vz * f;
+    Rfake.vz += GRAV_Z * f;
+    Rfake.legT = R.legT;
+    if (Rfake.x < 22 || Rfake.x > W - 22) Rfake.vx *= -0.8;
+  }
+
+  // Check: roach peaked in player's half without crossing net → AI scores
+  if (R.lastHit === 'p' && R.vy > 0 && !R.peaked && R.y > NET_Y + 20) {
+    R.peaked = true; // it's still valid, going down toward AI's side was our goal
+  }
+
+  // Point: roach hits player floor
+  if (R.y >= PL_BOT - 8) { endPoint('a'); return; }
+  // Point: roach exits top (AI missed)
+  if (R.y <= CY + 8) { endPoint('p'); return; }
+
+  // Net collision: roach hit net (low arc)
+  if (R.y >= NET_Y - 6 && R.y <= NET_Y + 6 && Math.abs(R.vy) < 4) {
+    endPoint(R.lastHit === 'p' ? 'a' : 'p');
+    return;
+  }
+}
+
+function endPoint(winner) {
+  ptWinner = winner;
+  GS = 'point';
+  stTimer = 2.2;
+  if (winner === 'p') score.p++; else score.a++;
+
+  spawnPop(R.x, R.y, winner === 'p' ? '#00C851' : '#FF4444', 14);
+  let msgs;
+  if (GAME_MODE === '1v1') {
+    msgs = winner === 'p' ? ['NICE!','YESSS!','SMASH!'] : ['OH NO!','MISSED!','D\'OH!'];
+  } else {
+    msgs = winner === 'p' ? ['P1 SCORES!','NICE P1!','YES!'] : ['P2 SCORES!','NICE P2!','YES!'];
+  }
+  spawnText(W/2, NET_Y - 30, msgs[Math.floor(Math.random()*3)], winner === 'p' ? '#00C851' : '#FF4444');
+  sfxScore(winner === 'p');
+  activeChaos = null; Rfake = null;
+
+  if (score.p >= MAX_SC || score.a >= MAX_SC) {
+    stTimer = 0.8; GS = 'ending';
+  } else {
+    serveBy = winner;
+  }
+}
+
+// ── PLAYER INPUT ───────────────────────────────────────────────────────────
+let pDown = false, pDownT = 0, pDownX = 0;
+let swipeStart = null;  // { x, y, time }
+let swipeTrajectory = null;  // { startX, endX, delta } for visual feedback
+
+function getPos(e) {
+  const rect = document.getElementById('wrapper').getBoundingClientRect();
+  const s = 390 / rect.width;
+  const cx = e.touches ? e.touches[0].clientX : e.clientX;
+  const cy = e.touches ? e.touches[0].clientY : e.clientY;
+  return { x: (cx - rect.left) * s, y: (cy - rect.top) * s };
+}
+
+function getSwipeDirection(deltaX) {
+  if (Math.abs(deltaX) < 40) return 0;  // no significant swipe
+  if (deltaX < -40) return -1;  // swipe left
+  if (deltaX > 40) return 1;   // swipe right
+  return 0;
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const pos = getPos(e);
+
+  // Sound toggle (during gameplay)
+  if ((GS === 'playing' || GS === 'serving' || GS === 'point') && pos.x > W - 50 && pos.y < HUD_H) {
+    toggleSound();
+    return;
+  }
+
+  // Menu / gameover logic
+  if (GS === 'menu') {
+    if (checkButtonClick(pos)) return;
+    // Fallback: if no button clicked, go to main menu
+    if (menuState !== 'main') menuState = 'main';
+    return;
+  }
+  if (GS === 'gameover') { menuState = 'main'; GS = 'menu'; return; }
+
+  // Assign touch to appropriate player
+  if (GAME_MODE === '2player') {
+    if (pos.y > NET_Y && p1PointerId === null) {
+      p1PointerId = e.pointerId;
+      swipeStart = { x: pos.x, y: pos.y, time: Date.now() };
+    } else if (pos.y < NET_Y && p2PointerId === null) {
+      p2PointerId = e.pointerId;
+      swipeStart = { x: pos.x, y: pos.y, time: Date.now() };
+    }
+  } else {
+    pDown = true; pDownT = Date.now();
+    swipeStart = { x: pos.x, y: pos.y, time: Date.now() };
+  }
+});
+
+canvas.addEventListener('pointermove', e => {
+  e.preventDefault();
+  if (GS !== 'playing' && GS !== 'serving') return;
+
+  const pos = getPos(e);
+
+  // Track swipe trajectory for visual feedback
+  if (swipeStart) {
+    swipeTrajectory = {
+      startX: swipeStart.x,
+      endX: pos.x,
+      delta: pos.x - swipeStart.x
+    };
+  }
+
+  if (GAME_MODE === '2player') {
+    // Player 1 (bottom)
+    if (e.pointerId === p1PointerId && pos.y > NET_Y) {
+      PR.x = clamp(pos.x, 40, W - 40);
+      PR.y = clamp(pos.y, NET_Y + 50, PL_BOT - 55);
+    }
+    // Player 2 (top)
+    if (e.pointerId === p2PointerId && pos.y < NET_Y) {
+      AR.x = clamp(pos.x, 40, W - 40);
+      AR.y = clamp(pos.y, CY + 55, NET_Y - 50);
+    }
+  } else {
+    // 1v1 mode: only update P1
+    if (pos.y > NET_Y) {
+      PR.x = clamp(pos.x, 40, W - 40);
+      PR.y = clamp(pos.y, NET_Y + 50, PL_BOT - 55);
+    }
+  }
+});
+
+canvas.addEventListener('pointerup', e => {
+  e.preventDefault();
+
+  if (GAME_MODE === '2player') {
+    const pos = getPos(e);
+    if (e.pointerId === p1PointerId) {
+      if (GS === 'playing') {
+        const swipeDir = getSwipeDirection(swipeStart ? pos.x - swipeStart.x : 0);
+        playerSwing(Math.min(1.0, 0.6), swipeDir);
+      }
+      p1PointerId = null;
+    }
+    if (e.pointerId === p2PointerId) {
+      if (GS === 'playing') {
+        const swipeDir = getSwipeDirection(swipeStart ? pos.x - swipeStart.x : 0);
+        playerTwoSwing(Math.min(1.0, 0.6), swipeDir);
+      }
+      p2PointerId = null;
+    }
+  } else {
+    // 1v1 mode: existing code
+    if (!pDown) return;
+    const hold = (Date.now() - pDownT) / 1000;
+    pDown = false;
+    if (GS !== 'playing') return;
+    const pos = getPos(e);
+    if (pos.y < NET_Y) return;
+    const swipeDir = getSwipeDirection(swipeStart ? pos.x - swipeStart.x : 0);
+    playerSwing(Math.min(1.0, 0.45 + hold * 2.2), swipeDir);
+  }
+
+  swipeStart = null;
+  swipeTrajectory = null;
+});
+
+canvas.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
+canvas.addEventListener('touchend',   e => e.preventDefault(), { passive: false });
+
+document.addEventListener('keydown', e => {
+  if (GAME_MODE !== '2player') return;
+  keyState[e.key.toLowerCase()] = true;
+
+  if (e.key === ' ' || e.key === 'Enter') {
+    e.preventDefault();
+    if (GS === 'playing') playerTwoSwing(Math.min(1.0, 0.6));
+  }
+});
+
+document.addEventListener('keyup', e => {
+  keyState[e.key.toLowerCase()] = false;
+});
+
+function tickKeyboardP2(dt) {
+  if (GAME_MODE !== '2player' || GS !== 'playing') return;
+
+  const speed = 300 * dt;
+  if (keyState['a']) AR.x -= speed;
+  if (keyState['d']) AR.x += speed;
+  if (keyState['w']) AR.y -= speed;
+  if (keyState['s']) AR.y += speed;
+
+  AR.x = clamp(AR.x, 40, W - 40);
+  AR.y = clamp(AR.y, CY + 55, NET_Y - 50);
+}
+
+function playerSwing(power, swipeDirection = 0) {
+  if (PR.sw) return;
+  PR.sw = true; PR.swT = 0;
+
+  // Check if roach is in player's half and reachable
+  if (R.y < NET_Y + 15) { sfxMiss(); spawnPop(PR.x, PR.y, '#555', 4); return; }
+
+  const dist = Math.hypot(R.x - PR.x, R.y - PR.y);
+  let quality = 'miss';
+
+  if (dist <= 45) quality = 'perfect';
+  else if (dist <= 85) quality = 'normal';
+  else if (dist <= 115) quality = 'weak';
+
+  if (quality === 'miss') {
+    sfxMiss();
+    spawnPop(PR.x, PR.y, '#555', 4);
+    spawnText(PR.x, PR.y, 'MISS!', '#888');
+    return;
+  }
+
+  // Hit! Apply velocity based on quality and swipe direction
+  if (quality === 'perfect') {
+    R.vy = -(11 + power * 6);
+    R.vx = swipeDirection * 8 + (Math.random() - 0.5) * 2;
+    R.vz = -(12 + power * 8);  // send toward back
+    spawnText(R.x, R.y, '⭐ PERFECT!', '#FFD700');
+  } else if (quality === 'normal') {
+    R.vy = -(8 + power * 5);
+    R.vx = swipeDirection * 6 + (Math.random() - 0.5) * 4;
+    R.vz = -(9 + power * 6);
+  } else if (quality === 'weak') {
+    R.vy = -(6 + power * 3);
+    R.vx = swipeDirection * 4 + (Math.random() - 0.5) * 6;
+    R.vz = -(6 + power * 4);
+    spawnText(R.x, R.y, 'weak hit', '#CCCCCC');
+  }
+
+  R.lastHit = 'p';
+  R.peaked = false;
+  R.expr = 'panic'; R.exprT = 0.9;
+
+  // Sticky chaos: stick to racket briefly
+  if (activeChaos && activeChaos.type === 'sticky') {
+    R.vx *= 0.3; R.vy *= 0.3;
+    spawnText(R.x, R.y, '🕷️ STICKY!', '#a855f7');
+  }
+
+  chaos = Math.min(1, chaos + 0.28);
+  if (chaos >= 1 && !activeChaos) triggerChaosEvent();
+
+  sfxHit(power);
+  spawnPop(R.x, R.y, '#FFD700', 9);
+  const hits = ['EWW!','GROSS!','YUCK!','SMASH!','POW!'];
+  spawnText(R.x, R.y, hits[Math.floor(Math.random()*hits.length)], '#FFD700');
+}
+
+function playerTwoSwing(power, swipeDirection = 0) {
+  if (AR.sw) return;
+  AR.sw = true; AR.swT = 0;
+
+  // Check if roach is in top player's half
+  if (R.y > NET_Y - 15) { sfxMiss(); spawnPop(AR.x, AR.y, '#555', 4); return; }
+
+  const dist = Math.hypot(R.x - AR.x, R.y - AR.y);
+  let quality = 'miss';
+
+  if (dist <= 45) quality = 'perfect';
+  else if (dist <= 85) quality = 'normal';
+  else if (dist <= 115) quality = 'weak';
+
+  if (quality === 'miss') {
+    sfxMiss();
+    spawnPop(AR.x, AR.y, '#555', 4);
+    spawnText(AR.x, AR.y, 'MISS!', '#888');
+    return;
+  }
+
+  // Hit! Apply velocity based on quality and swipe direction
+  if (quality === 'perfect') {
+    R.vy = 11 + power * 6;
+    R.vx = swipeDirection * 8 + (Math.random() - 0.5) * 2;
+    R.vz = 12 + power * 8;  // send toward front
+    spawnText(R.x, R.y, '⭐ PERFECT!', '#FF9999');
+  } else if (quality === 'normal') {
+    R.vy = 8 + power * 5;
+    R.vx = swipeDirection * 6 + (Math.random() - 0.5) * 4;
+    R.vz = 9 + power * 6;
+  } else if (quality === 'weak') {
+    R.vy = 6 + power * 3;
+    R.vx = swipeDirection * 4 + (Math.random() - 0.5) * 6;
+    R.vz = 6 + power * 4;
+    spawnText(R.x, R.y, 'weak hit', '#CCCCCC');
+  }
+
+  R.lastHit = 'a'; // top player is 'a'
+  R.peaked = false;
+  R.expr = 'panic'; R.exprT = 0.9;
+
+  chaos = Math.min(1, chaos + 0.28);
+  if (chaos >= 1 && !activeChaos) triggerChaosEvent();
+
+  sfxHit(power);
+  spawnPop(R.x, R.y, '#FF9999', 9);
+  const hits = ['EWW!','GROSS!','YUCK!','SMASH!','POW!'];
+  spawnText(R.x, R.y, hits[Math.floor(Math.random()*hits.length)], '#FF9999');
+}
+
+// ── MENU BUTTONS ──────────────────────────────────────────────────────────
+let buttons = []; // { x, y, w, h, label, onClick }
+
+function addButton(x, y, w, h, label, onClick) {
+  buttons.push({ x, y, w, h, label, onClick });
+}
+
+function clearButtons() {
+  buttons = [];
+}
+
+function drawButton(x, y, w, h, label, hovered = false) {
+  const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 400);
+  ctx.shadowColor = '#FF6B35';
+  ctx.shadowBlur = hovered ? 15 + pulse * 5 : 8;
+  ctx.fillStyle = hovered ? '#FF8A4D' : '#FF6B35';
+  ctx.beginPath();
+  ctx.roundRect(x - w/2, y - h/2, w, h, 12);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.font = 'bold 18px "Fredoka One", cursive';
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x, y);
+}
+
+function checkButtonClick(pos) {
+  for (const btn of buttons) {
+    if (pos.x >= btn.x - btn.w/2 && pos.x <= btn.x + btn.w/2 &&
+        pos.y >= btn.y - btn.h/2 && pos.y <= btn.y + btn.h/2) {
+      btn.onClick();
+      return true;
+    }
+  }
+  return false;
+}
+
+function getHoveredButton(pos) {
+  for (const btn of buttons) {
+    if (pos.x >= btn.x - btn.w/2 && pos.x <= btn.x + btn.w/2 &&
+        pos.y >= btn.y - btn.h/2 && pos.y <= btn.y + btn.h/2) {
+      return btn;
+    }
+  }
+  return null;
+}
+
+// ── DRAWING ────────────────────────────────────────────────────────────────
+function drawCourt() {
+  // AI half
+  ctx.fillStyle = '#1a5c35';
+  ctx.fillRect(0, CY, W, CH / 2);
+  // Player half
+  ctx.fillStyle = '#155028';
+  ctx.fillRect(0, NET_Y, W, CH / 2);
+
+  // Court lines
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  // Boundary
+  ctx.rect(18, CY + 8, W - 36, CH - 16);
+  // Center horizontal (service)
+  ctx.moveTo(18, NET_Y - 90); ctx.lineTo(W - 18, NET_Y - 90);
+  ctx.moveTo(18, NET_Y + 90); ctx.lineTo(W - 18, NET_Y + 90);
+  // Center vertical
+  ctx.moveTo(W/2, CY + 8); ctx.lineTo(W/2, PL_BOT - 8);
+  ctx.stroke();
+
+  // Net shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(14, NET_Y - 1, W - 28, 6);
+
+  // Net
+  ctx.strokeStyle = '#e0e0e0';
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.moveTo(14, NET_Y); ctx.lineTo(W - 14, NET_Y);
+  ctx.stroke();
+
+  // Net posts
+  ctx.fillStyle = '#e0e0e0';
+  ctx.fillRect(10, NET_Y - 28, 7, 58);
+  ctx.fillRect(W - 17, NET_Y - 28, 7, 58);
+
+  // Net mesh
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 1;
+  for (let nx = 20; nx < W - 14; nx += 14) {
+    ctx.beginPath();
+    ctx.moveTo(nx, NET_Y - 27); ctx.lineTo(nx, NET_Y - 1);
+    ctx.stroke();
+  }
+}
+
+function drawHUD() {
+  const g = ctx.createLinearGradient(0, 0, 0, HUD_H);
+  g.addColorStop(0, '#100500'); g.addColorStop(1, '#1e0a00');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, HUD_H);
+
+  // Sound toggle button
+  const soundIcon = soundEnabled ? '🔊' : '🔇';
+  ctx.font = '24px sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(soundIcon, W - 25, HUD_H / 2);
+  // Make it clickable
+  if (GS === 'playing' || GS === 'serving' || GS === 'point') {
+    // Will be handled by pointerdown
+  }
+
+  // Score
+  ctx.textAlign = 'center';
+  ctx.font = '38px "Fredoka One", cursive';
+  ctx.fillStyle = score.a >= MAX_SC - 1 ? '#FF4444' : 'rgba(255,255,255,0.9)';
+  ctx.fillText(score.a, 70, 54);
+  ctx.fillStyle = score.p >= MAX_SC - 1 ? '#00E567' : '#FFD700';
+  ctx.fillText(score.p, W - 70, 54);
+
+  // Labels
+  ctx.font = '11px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  if (GAME_MODE === '1v1') {
+    ctx.fillText('CPU', 70, 72);
+    ctx.fillText('YOU', W - 70, 72);
+  } else {
+    ctx.fillText('P1', 70, 72);
+    ctx.fillText('P2', W - 70, 72);
+  }
+
+  // VS
+  ctx.font = '12px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.fillText('VS', W/2, 38);
+
+  // Chaos meter background
+  const mX = W/2 - 64, mY = 50, mW = 128, mH = 12;
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.beginPath(); ctx.roundRect(mX, mY, mW, mH, 6); ctx.fill();
+
+  if (chaos > 0) {
+    const cg = ctx.createLinearGradient(mX, 0, mX + mW, 0);
+    cg.addColorStop(0, '#FF6B35'); cg.addColorStop(1, '#FF1493');
+    ctx.fillStyle = chaos >= 0.8 ? (Math.floor(Date.now()/200)%2 ? '#FF6B35' : '#FF1493') : cg;
+    ctx.beginPath(); ctx.roundRect(mX, mY, mW * chaos, mH, 6); ctx.fill();
+  }
+
+  ctx.font = '9px "Nunito", sans-serif';
+  ctx.fillStyle = chaos > 0.7 ? '#FF6B35' : 'rgba(255,255,255,0.3)';
+  ctx.fillText('🪳 CHAOS', W/2, 48);
+
+  // Active chaos label
+  if (activeChaos) {
+    const blink = Math.floor(Date.now()/400) % 2;
+    if (blink) {
+      ctx.font = 'bold 13px "Fredoka One", cursive';
+      ctx.fillStyle = '#FF6B35';
+      ctx.fillText(CHAOS_LABELS[activeChaos.type], W/2, 82);
+    }
+  }
+}
+
+function drawControlZone() {
+  ctx.fillStyle = '#060e06';
+  ctx.fillRect(0, PL_BOT, W, CTRL_H);
+
+  ctx.font = '12px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.textAlign = 'center';
+  ctx.fillText('TAP to swing  ·  HOLD for power smash', W/2, PL_BOT + 26);
+
+  // Readiness ring
+  if (GS === 'playing' && R.y > NET_Y + 20) {
+    const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 200);
+    ctx.beginPath();
+    ctx.arc(W/2, PL_BOT + 70, 24 + pulse * 4, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(255, 220, 50, ${0.15 + pulse * 0.25})`;
+    ctx.lineWidth = 2; ctx.stroke();
+    ctx.font = '22px sans-serif';
+    ctx.fillStyle = `rgba(255,220,50,${0.4 + pulse * 0.4})`;
+    ctx.fillText('🏸', W/2, PL_BOT + 78);
+  }
+}
+
+// Draw a cartoon cockroach
+function drawRoach(x, y, sz, ang, legT, expr, alpha = 1, z = 0) {
+  // Z-depth scaling: roach gets bigger/more opaque as it comes forward
+  const zScale = 1 + (z / Z_MAX) * 0.4;  // 0.6x to 1.4x size
+  const zAlpha = 0.5 + (z / Z_MAX) * 0.5;  // 0.5 to 1.0 opacity
+  sz *= zScale;
+  alpha *= zAlpha;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.rotate(ang);
+
+  const s = sz;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.beginPath();
+  ctx.ellipse(2, s * 0.72, s * 0.52, s * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Legs (behind body)
+  ctx.strokeStyle = '#2a1000';
+  ctx.lineWidth = 1.8;
+  const legPositions = [-0.3, 0.05, 0.4];
+  for (const lyFrac of legPositions) {
+    const ly = lyFrac * s;
+    const wave = Math.sin(legT + lyFrac * 8) * 5;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.38, ly);
+    ctx.lineTo(-s * 0.68 + wave, ly + s * 0.22);
+    ctx.lineTo(-s * 0.88 + wave * 1.2, ly + s * 0.38);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(s * 0.38, ly);
+    ctx.lineTo(s * 0.68 - wave, ly + s * 0.22);
+    ctx.lineTo(s * 0.88 - wave * 1.2, ly + s * 0.38);
+    ctx.stroke();
+  }
+
+  // Body outer (wing)
+  ctx.fillStyle = '#3a1a06';
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.08, s * 0.50, s * 0.72, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Body inner
+  ctx.fillStyle = '#6B3A1F';
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.1, s * 0.40, s * 0.60, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Wing seam
+  ctx.strokeStyle = '#3a1a06';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 0.48); ctx.lineTo(0, s * 0.55);
+  ctx.stroke();
+
+  // Wing highlights
+  ctx.fillStyle = 'rgba(255,160,80,0.07)';
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.15, 0, s * 0.18, s * 0.44, -0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(s * 0.15, 0, s * 0.18, s * 0.44, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Head
+  ctx.fillStyle = '#8B4E1C';
+  ctx.beginPath();
+  ctx.ellipse(0, -s * 0.72, s * 0.30, s * 0.26, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Antennae
+  ctx.strokeStyle = '#5C2E0A';
+  ctx.lineWidth = 1.5;
+  const antWave = Math.sin(legT * 0.5) * 3;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.12, -s * 0.93);
+  ctx.quadraticCurveTo(-s * 0.38, -s * 1.3 + antWave, -s * 0.55, -s * 1.55);
+  ctx.moveTo(s * 0.12, -s * 0.93);
+  ctx.quadraticCurveTo(s * 0.38, -s * 1.3 - antWave, s * 0.55, -s * 1.55);
+  ctx.stroke();
+  ctx.fillStyle = '#5C2E0A';
+  ctx.beginPath();
+  ctx.arc(-s * 0.55, -s * 1.55, 2.2, 0, Math.PI * 2);
+  ctx.arc(s * 0.55, -s * 1.55, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Eyes
+  const exBig = expr === 'panic' || expr === 'flying';
+  const eSz = exBig ? s * 0.22 : s * 0.16;
+  // Whites
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(-s * 0.14, -s * 0.74, eSz, 0, Math.PI * 2);
+  ctx.arc(s * 0.14, -s * 0.74, eSz, 0, Math.PI * 2);
+  ctx.fill();
+  // Pupils
+  const pOff = 1.5;
+  ctx.fillStyle = '#111';
+  ctx.beginPath();
+  ctx.arc(-s * 0.14 + pOff, -s * 0.74 + pOff, eSz * 0.54, 0, Math.PI * 2);
+  ctx.arc(s * 0.14 + pOff, -s * 0.74 + pOff, eSz * 0.54, 0, Math.PI * 2);
+  ctx.fill();
+  // Shine
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(-s * 0.14 + pOff - 1.5, -s * 0.76, eSz * 0.22, 0, Math.PI * 2);
+  ctx.arc(s * 0.14 + pOff - 1.5, -s * 0.76, eSz * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Blush (panic)
+  if (expr === 'panic') {
+    ctx.fillStyle = 'rgba(255,100,80,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.22, -s * 0.60, s * 0.1, s * 0.06, 0, 0, Math.PI * 2);
+    ctx.ellipse(s * 0.22, -s * 0.60, s * 0.1, s * 0.06, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Mouth
+  ctx.strokeStyle = '#3a1a06';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  if (expr === 'panic') {
+    ctx.arc(0, -s * 0.60, s * 0.09, 0.1, Math.PI - 0.1); // open scared
+  } else if (expr === 'flying') {
+    // Big happy grin
+    ctx.arc(0, -s * 0.65, s * 0.1, 0, Math.PI);
+  } else {
+    // Smug smirk
+    ctx.moveTo(-s * 0.09, -s * 0.63);
+    ctx.quadraticCurveTo(0, -s * 0.58, s * 0.09, -s * 0.63);
+  }
+  ctx.stroke();
+
+  // Flying effect
+  if (expr === 'flying') {
+    ctx.strokeStyle = 'rgba(100,200,255,0.6)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      const fOff = i * 10;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.8 - fOff, s * 0.2 + i * 8);
+      ctx.lineTo(-s * 0.5 - fOff, s * 0.2 + i * 8);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawRacket(x, y, swT, isPlayer) {
+  ctx.save();
+  ctx.translate(x, y);
+  const maxAng = Math.PI / 2.8;
+  const a = isPlayer
+    ? -maxAng + swT * maxAng * 1.6
+    : maxAng  - swT * maxAng * 1.6;
+  ctx.rotate(a);
+
+  const hCol  = isPlayer ? '#FFD700' : '#FF5E5E';
+  const fCol  = isPlayer ? '#FFA500' : '#FF3333';
+
+  // Handle grip
+  ctx.fillStyle = '#333';
+  ctx.fillRect(-3, 5, 6, 30);
+  ctx.fillStyle = hCol;
+  ctx.fillRect(-3, 5, 6, 22);
+
+  // Frame
+  ctx.strokeStyle = fCol;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.ellipse(0, -18, 17, 23, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Strings
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 0.8;
+  for (let sx = -14; sx <= 14; sx += 7) {
+    ctx.beginPath(); ctx.moveTo(sx, -41); ctx.lineTo(sx, 5); ctx.stroke();
+  }
+  for (let sy = -40; sy <= 4; sy += 8) {
+    ctx.beginPath(); ctx.moveTo(-17, sy); ctx.lineTo(17, sy); ctx.stroke();
+  }
+
+  // Racket hit glow
+  if (swT > 0.2 && swT < 0.7) {
+    ctx.strokeStyle = `rgba(255,220,60,${0.5 * (1 - swT)})`;
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.ellipse(0, -18, 20, 26, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, p.life);
+    if (p.isTxt) {
+      ctx.font = `bold ${p.sz}px "Fredoka One", cursive`;
+      ctx.fillStyle = p.col;
+      ctx.textAlign = 'center';
+      ctx.fillText(p.txt, p.x, p.y);
+    } else {
+      ctx.fillStyle = p.col;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(0, p.sz * p.life), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawMenu() {
+  // Background
+  ctx.fillStyle = '#080f08';
+  ctx.fillRect(0, 0, W, H);
+
+  // Grass texture strips
+  for (let i = 0; i < 20; i++) {
+    ctx.fillStyle = `rgba(${20 + i*2},${50 + i*3},${20 + i*2},0.12)`;
+    ctx.fillRect(0, i * 45, W, 22);
+  }
+
+  const t = Date.now() / 1000;
+
+  // Background decorative roaches
+  const bgRoaches = [
+    {x: 60,  y: 680, sz: 14, ang: 0.3},
+    {x: 290, y: 720, sz: 12, ang: -0.5},
+    {x: 170, y: 760, sz: 16, ang: 0.1},
+    {x: 340, y: 690, sz: 10, ang: 0.8},
+    {x: 40,  y: 740, sz: 11, ang: -0.3},
+  ];
+  bgRoaches.forEach((r, i) => {
+    drawRoach(r.x + Math.sin(t * 0.5 + i) * 10, r.y, r.sz,
+      r.ang + Math.sin(t * 0.4 + i) * 0.1, t * 5 + i, 'normal', 0.12, 0);
+  });
+
+  // Glow behind title
+  const glowGrad = ctx.createRadialGradient(W/2, 200, 0, W/2, 200, 180);
+  glowGrad.addColorStop(0, 'rgba(255,160,40,0.12)');
+  glowGrad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glowGrad;
+  ctx.fillRect(0, 50, W, 350);
+
+  // Hero roach (bouncing)
+  const heroY = 155 + Math.sin(t * 2.4) * 8;
+  drawRoach(W/2, heroY, 44, Math.sin(t * 1.5) * 0.12, t * 6, 'normal', 1, 0);
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#FF6B35';
+  ctx.shadowBlur = 18;
+  ctx.font = '52px "Fredoka One", cursive';
+  ctx.fillStyle = '#FFD700';
+  ctx.fillText('SMASH THE', W/2, 250);
+  ctx.fillStyle = '#FF6B35';
+  ctx.fillText('ROACH!', W/2, 303);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '15px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.38)';
+  ctx.fillText('Badminton, but make it disgusting', W/2, 336);
+
+  clearButtons();
+
+  // Different menu screens
+  if (menuState === 'main') {
+    drawMenuMain(t);
+  } else if (menuState === 'mode') {
+    drawMenuMode(t);
+  } else if (menuState === 'difficulty') {
+    drawMenuDifficulty(t);
+  } else if (menuState === 'instructions') {
+    drawMenuInstructions(t);
+  }
+}
+
+function drawMenuMain(t) {
+  const pulse = 0.5 + 0.5 * Math.sin(t * 2.5);
+
+  // Start button (larger for touch)
+  ctx.shadowColor = '#FF6B35';
+  ctx.shadowBlur = 10 + pulse * 10;
+  addButton(W/2, 430, 240, 65, 'PLAY', () => {
+    menuState = 'mode';
+  });
+  drawButton(W/2, 430, 240, 65, 'PLAY');
+
+  // Feature pills
+  const pills = ['🪳 Chaos Events', '✈️ Flying Mode', '🔀 Split Roach', '⬇️ Sudden Drop'];
+  pills.forEach((p, i) => {
+    const px = (i % 2 === 0 ? W/2 - 90 : W/2 + 90);
+    const py = 498 + Math.floor(i / 2) * 34;
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.beginPath(); ctx.roundRect(px - 72, py - 16, 144, 28, 14); ctx.fill();
+    ctx.font = '11px "Nunito", sans-serif';
+    ctx.fillStyle = 'rgba(255,220,150,0.55)';
+    ctx.fillText(p, px, py + 1);
+  });
+
+  ctx.font = '11px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillText('First to 11 points wins', W/2, 590);
+}
+
+function drawMenuMode(t) {
+  // Title
+  ctx.font = '28px "Fredoka One", cursive';
+  ctx.fillStyle = '#FFD700';
+  ctx.textAlign = 'center';
+  ctx.fillText('SELECT GAME MODE', W/2, 360);
+
+  // Mode buttons (larger for touch)
+  addButton(W/2, 460, 240, 60, '1P vs CPU', () => {
+    GAME_MODE = '1v1';
+    menuState = 'difficulty';
+  });
+  drawButton(W/2, 460, 240, 60, '1P vs CPU');
+
+  addButton(W/2, 560, 240, 60, '2P LOCAL', () => {
+    GAME_MODE = '2player';
+    menuState = 'main';
+    resetGame();
+  });
+  drawButton(W/2, 560, 240, 60, '2P LOCAL');
+
+  // Instructions button
+  addButton(W/2, 680, 200, 50, 'How to Play', () => {
+    menuState = 'instructions';
+  });
+  drawButton(W/2, 680, 200, 50, 'How to Play', false);
+}
+
+function drawMenuDifficulty(t) {
+  // Title
+  ctx.font = '28px "Fredoka One", cursive';
+  ctx.fillStyle = '#FFD700';
+  ctx.textAlign = 'center';
+  ctx.fillText('CHOOSE DIFFICULTY', W/2, 360);
+
+  // Difficulty buttons (larger for touch)
+  addButton(W/2, 450, 220, 55, 'EASY', () => {
+    CPU_DIFFICULTY = 'easy';
+    resetGame();
+  });
+  drawButton(W/2, 450, 220, 55, 'EASY');
+
+  addButton(W/2, 540, 220, 55, 'NORMAL', () => {
+    CPU_DIFFICULTY = 'normal';
+    resetGame();
+  });
+  drawButton(W/2, 540, 220, 55, 'NORMAL');
+
+  addButton(W/2, 630, 220, 55, 'HARD', () => {
+    CPU_DIFFICULTY = 'hard';
+    resetGame();
+  });
+  drawButton(W/2, 630, 220, 55, 'HARD');
+
+  // Back button
+  addButton(W/2, 730, 150, 45, 'Back', () => {
+    menuState = 'mode';
+  });
+  drawButton(W/2, 730, 150, 45, 'Back');
+}
+
+function drawMenuInstructions(t) {
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.font = 'bold 22px "Fredoka One", cursive';
+  ctx.fillStyle = '#FFD700';
+  ctx.textAlign = 'center';
+  ctx.fillText('HOW TO PLAY', W/2, 80);
+
+  const instructions = [
+    'MOBILE:',
+    '• Touch to position racket',
+    '• Tap to swing',
+    '• Hold for power shot',
+    '',
+    'RULES:',
+    '• First to 11 wins',
+    '• Hit roach over net',
+    '• Roach drifts forward',
+    '• Intercept before reach',
+  ];
+
+  ctx.font = '14px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.textAlign = 'left';
+  let y = 130;
+  for (const line of instructions) {
+    ctx.fillText(line, W/2 - 140, y);
+    y += 32;
+  }
+
+  ctx.font = '12px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,200,100,0.7)';
+  ctx.textAlign = 'center';
+  ctx.fillText('Sound icon in HUD toggles 🔊/🔇', W/2, 600);
+
+  // Back button (larger for touch)
+  addButton(W/2, 720, 200, 55, 'Back', () => {
+    menuState = 'mode';
+  });
+  drawButton(W/2, 720, 200, 55, 'Back');
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.88)';
+  ctx.fillRect(0, 0, W, H);
+
+  const win = score.p >= MAX_SC;
+  const t = Date.now() / 1000;
+
+  // Roach expression
+  const heroY = 260 + Math.sin(t * 3) * (win ? 10 : 4);
+  drawRoach(W/2, heroY, 38, win ? Math.sin(t * 4) * 0.2 : 0, t * (win ? 15 : 2), win ? 'panic' : 'normal', 1, 0);
+
+  ctx.textAlign = 'center';
+  ctx.shadowColor = win ? '#00E567' : '#FF4444';
+  ctx.shadowBlur = 20;
+  ctx.font = '44px "Fredoka One", cursive';
+  ctx.fillStyle = win ? '#00E567' : '#FF4444';
+  ctx.fillText(win ? '🎉 YOU WIN!' : '😵 YOU LOSE!', W/2, 345);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '26px "Fredoka One", cursive';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`${score.p}  –  ${score.a}`, W/2, 390);
+  ctx.font = '13px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.fillText('YOU     CPU', W/2, 412);
+
+  const pulse = 0.5 + 0.5 * Math.sin(t * 3);
+  ctx.fillStyle = '#FF6B35';
+  ctx.shadowColor = '#FF6B35'; ctx.shadowBlur = 8 + pulse * 8;
+  ctx.beginPath(); ctx.roundRect(W/2 - 100, 460, 200, 54, 27); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.font = 'bold 20px "Fredoka One", cursive';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('PLAY AGAIN', W/2, 494);
+
+  ctx.font = '12px "Nunito", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.fillText('tap anywhere', W/2, 555);
+}
+
+function drawServeOverlay() {
+  if (GS !== 'serving') return;
+  const a = Math.min(1, (1.4 - stTimer) * 4);
+  ctx.fillStyle = `rgba(0,0,0,${0.5 * a})`;
+  ctx.fillRect(0, NET_Y - 28, W, 56);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 18px "Fredoka One", cursive';
+  ctx.fillStyle = `rgba(255,215,0,${a})`;
+  ctx.fillText(serveBy === 'p' ? '🪳 YOUR SERVE!' : '🪳 CPU SERVING...', W/2, NET_Y + 8);
+}
+
+function drawPointOverlay() {
+  if (GS !== 'point') return;
+  const a = Math.min(1, (2.2 - stTimer) * 3);
+  ctx.fillStyle = `rgba(0,0,0,${0.55 * a})`;
+  ctx.fillRect(0, H/2 - 40, W, 80);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 28px "Fredoka One", cursive';
+  ctx.fillStyle = ptWinner === 'p'
+    ? `rgba(0,229,103,${a})`
+    : `rgba(255,68,68,${a})`;
+  ctx.fillText(ptWinner === 'p' ? '✅ YOUR POINT!' : '❌ CPU POINT!', W/2, H/2 + 10);
+}
+
+function drawSwipeIndicator() {
+  if (!swipeTrajectory) return;
+
+  const { startX, endX, delta } = swipeTrajectory;
+
+  // Draw trajectory line
+  const y = GAME_MODE === '2player'
+    ? (swipeStart && swipeStart.y > NET_Y ? PR.y : AR.y)
+    : PR.y;
+
+  ctx.strokeStyle = 'rgba(255,200,0,0.6)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(startX, y);
+  ctx.lineTo(endX, y);
+  ctx.stroke();
+
+  // Draw direction indicator
+  ctx.font = '28px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255,200,0,0.8)';
+
+  if (delta < -40) {
+    ctx.fillText('←', startX - 25, y);
+  } else if (delta > 40) {
+    ctx.fillText('→', endX + 25, y);
+  } else {
+    ctx.fillText('↑', startX + 5, y - 25);
+  }
+}
+
+// ── GAME LOOP ──────────────────────────────────────────────────────────────
+let lastTS = 0;
+
+function loop(ts) {
+  const dt = Math.min((ts - lastTS) / 1000, 0.05);
+  lastTS = ts;
+
+  ctx.fillStyle = '#08080a';
+  ctx.fillRect(0, 0, W, H);
+
+  if (GS === 'menu') { drawMenu(); requestAnimationFrame(loop); return; }
+
+  drawCourt();
+
+  // Screen crawlers (chaos)
+  for (const c of screenCrawlers) {
+    drawRoach(c.x, c.y, 13, 0, c.legT, 'panic', Math.min(1, c.life), 0);
+  }
+
+  drawParticles();
+
+  // Ghost roach (split)
+  if (Rfake) drawRoach(Rfake.x, Rfake.y, R.sz, Rfake.ang || 0, Rfake.legT, 'panic', 0.5, Rfake.z);
+
+  // Main roach
+  if (GS !== 'point' || stTimer > 1.5) {
+    drawRoach(R.x, R.y, R.sz || 18, R.ang, R.legT, R.expr, 1, R.z);
+  }
+
+  // Rackets
+  drawRacket(PR.x, PR.y, PR.sw ? Math.min(1, PR.swT * 3.5) : 0, true);
+  drawRacket(AR.x, AR.y, AR.sw ? Math.min(1, AR.swT * 3.5) : 0, false);
+
+  // Swipe indicator
+  drawSwipeIndicator();
+
+  drawHUD();
+  drawControlZone();
+  drawServeOverlay();
+  drawPointOverlay();
+
+  if (GS === 'gameover' || GS === 'ending') drawGameOver();
+
+  // Tick
+  if (GS === 'serving' || GS === 'playing') {
+    tickRoach(dt);
+    tickAI(dt);
+    tickKeyboardP2(dt);
+    tickChaos(dt);
+    tickParticles(dt);
+    tickCrawlers(dt);
+
+    if (PR.sw) { PR.swT += dt * 3.2; if (PR.swT >= 1) { PR.sw = false; PR.swT = 0; } }
+    if (AR.sw) { AR.swT += dt * 3.2; if (AR.swT >= 1) { AR.sw = false; AR.swT = 0; } }
+  }
+
+  if (GS === 'point' || GS === 'ending') {
+    stTimer -= dt;
+    tickParticles(dt);
+    if (stTimer <= 0) {
+      if (GS === 'ending') { GS = 'gameover'; }
+      else { GS = 'serving'; stTimer = 1.4; initRoach(serveBy); }
+    }
+  }
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
