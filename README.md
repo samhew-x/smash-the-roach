@@ -17,7 +17,7 @@ A hilarious mobile badminton game where you hit a cockroach back and forth!
 
 ## 🚀 Play Online
 
-**[🎮 PLAY NOW - No Installation Needed!](https://your-username.github.io/smash-the-roach/)**
+**[🎮 PLAY NOW - No Installation Needed!](https://samhew-x.github.io/smash-the-roach/)**
 
 Just click the link above and start playing in your browser!
 
@@ -25,7 +25,7 @@ Just click the link above and start playing in your browser!
 
 **Install as a native Android app:**
 
-[📥 Download Smash the Roach APK v1.0](https://github.com/your-username/smash-the-roach/releases/download/v1.0/smash-the-roach.apk)
+[📥 Download Smash the Roach APK v1.0](https://github.com/samhew-x/smash-the-roach/releases/download/v1.0/smash-the-roach.apk)
 
 ## 🕹️ How to Play
 
