@@ -1,84 +1,30 @@
-# 🪳 Smash the Roach
+# Smash the Roach
 
-A hilarious mobile badminton game where you hit a cockroach back and forth!
+Arcade badminton on a kitchen counter. Keep a very unhappy cockroach in the air, aim past your opponent and win seven points.
 
-## 🎮 Features
+Open [index.html](index.html) in a modern browser or serve this directory with `python -m http.server 3000`. The game needs no build, account or network connection.
 
-✨ **Complete Game Features:**
-- **1v1 Mode**: Play against CPU with difficulty selector (Easy/Normal/Hard)
-- **2-Player Mode**: Challenge a friend on the same device (desktop + mobile)
-- **Swipe Controls**: Swipe left/right to control shot direction (mobile-optimized)
-- **3D Physics**: Roach moves with depth and gravity simulation
-- **Hit Quality System**: Perfect/Normal/Weak hits with different power levels
-- **Chaos Events**: Random funny modifiers (flying roach, split personality, sticky racket)
-- **Sound Design**: Procedurally generated audio (toggleable)
-- **Responsive UI**: Works on all screen sizes and orientations
-- **Smooth 60fps**: Optimized performance on any device
+## Playing
 
-## 🚀 Play Online
+Choose **Play now** for Easy, Normal or Hard, or **2 Players** to share a device.
 
-**[🎮 PLAY NOW - No Installation Needed!](https://samhew-x.github.io/smash-the-roach/)**
+| Player | Touch and mouse | Keyboard |
+| --- | --- | --- |
+| Bottom | Slide on the bottom half, tap or release to smash | Left / Right and Enter |
+| Top in 2 Players | Slide on the top half, tap or release to smash | A / D and Space |
 
-Just click the link above and start playing in your browser!
+- Move the colored bar under the landing ring. The racket returns any shot in reach. Use the left or right edge of the racket to aim.
+- Tap or release when the shrinking ring turns gold. A perfect hit sends a fast shot toward the corner. Every third perfect hit fires a Super Smash.
+- Watch the event warning. Panic Mode gives the roach flapping wings and a scream. Mega Roach widens your reach. Follow the solid roach during Roach Twins. A helmet means Revenge Mode and faster shots.
+- A miss gives your opponent a point and the next serve. The first to seven wins. Use the pause button or Esc to pause.
+- The trophy shows the longest rally and the most perfect smashes by a player in one match. Records and sound preferences stay in this browser.
 
-## 📱 Download APK
+## Hosting and testing
 
-**Install as a native Android app:**
+Publish the repository root on GitHub Pages. Keep `index.html`, `style.css`, `art.js`, `game.js` and `fonts/` together when copying the game. The alternate entry point at `project/index.html` loads the same assets from its parent. The original swipe guides, deployment notes and Android release describe the earlier version.
 
-[📥 Download Smash the Roach APK v1.0](https://github.com/samhew-x/smash-the-roach/releases/download/v1.0/smash-the-roach.apk)
+With the local server running, Node.js and Playwright installed, run `node tests/game.cjs`. The checks use Chromium. Set `CHROMIUM_PATH` to use a system Chromium installation or `GAME_URL` to test a different server.
 
-## 🕹️ How to Play
+## Credits
 
-### Game Modes
-
-#### **1v1 vs CPU**
-- Play solo against the computer
-- Choose difficulty: Easy (weak CPU), Normal (fair), Hard (challenging)
-- First to 11 points wins
-
-#### **2-Player Local**
-- Play with a friend on the same device
-- Both players can use touch controls
-- Great for passing the device back and forth
-
-### Controls
-
-| Platform | Player 1 (Bottom) | Player 2 (Top) |
-|----------|------------------|-----------------|
-| **Desktop** | Mouse + Click | A/D/W/S + SPACE |
-| **Mobile (1v1)** | Touch + Drag | N/A |
-| **Mobile (2P)** | Bottom half touch | Top half touch |
-
-### Shot Direction (Swipe)
-
-- **Swipe Left** ← : Shot goes left (stronger directional control)
-- **Swipe Right** → : Shot goes right (stronger directional control)
-- **No Swipe** ↑ : Shot goes mostly straight
-
-### Power Control
-
-- **Short tap**: Weak shot
-- **Medium hold**: Normal shot
-- **Long hold (1+ second)**: Powerful smash
-
-## 🎯 Game Rules
-
-- **Objective**: Hit the roach over the net to opponent's side
-- **Winning**: First to 11 points wins
-- **Ball Physics**: Roach uses 3D physics with gravity (bounces toward viewer)
-- **Net Rule**: Roach must clear the net to score
-- **Chaos**: At 100% chaos meter, random events trigger (fun things happen!)
-
-## 📚 Documentation
-
-- **[DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)** - Deploy to web and create APK
-- **[IMPLEMENTATION_SUMMARY.md](docs/IMPLEMENTATION_SUMMARY.md)** - Technical implementation details
-- **[SWIPE_TESTING_GUIDE.md](docs/SWIPE_TESTING_GUIDE.md)** - Testing procedures and checklist
-
-## 📄 License
-
-This project is open source. Feel free to modify and share!
-
----
-
-**Enjoy smashing roaches! 🎮**
+The game uses original Canvas illustrations and synthesized sound. Lilita One and Titan One are bundled under the SIL Open Font License. See [Lilita One](fonts/lilita-one-LICENSE.txt) and [Titan One](fonts/titan-one-LICENSE.txt).
